@@ -14,15 +14,16 @@ import sys
 import tempfile
 from urllib.error import HTTPError
 from urllib.parse import urlsplit, urlunsplit
-from urllib.request import urlopen
 
 from holoscan_cli.metadata.metadata_validator import KNOWN_ENVELOPES, validate_json
 from holoscan_cli.metadata.utils import METADATA_DIRECTORY_CONFIG
 import yaml
 
 if __package__:
+    from .source_network import git_environment, git_network_args, urlopen
     from .validate_registry import KIND_DIRECTORIES, reject_constant, unique_object, validate_registry
 else:
+    from source_network import git_environment, git_network_args, urlopen
     from validate_registry import KIND_DIRECTORIES, reject_constant, unique_object, validate_registry
 
 
@@ -92,8 +93,8 @@ class GitSource:
         # No checkout, hooks, submodules, or credential prompts. A fresh bare store
         # also keeps source repository configuration out of the validation process.
         self._store = store
-        self._env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-        self._env.update(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        self._git_args = git_network_args(source["url"])
+        self._env = git_environment()
         store.mkdir()
         # fetch accepts refspecs as well as exact revisions. Do not let a wildcard
         # or source:destination mapping silently select a different FETCH_HEAD.
@@ -127,7 +128,7 @@ class GitSource:
             self.entries[str(relative)] = header.decode("ascii").split()
 
     def _run(self, *args):
-        return run_command(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=self._store, env=self._env)
+        return run_command(["git", *self._git_args, *args], cwd=self._store, env=self._env)
 
     def find(self, filename):
         """Sorted paths of every file with this name under the source path."""

@@ -40,6 +40,10 @@ class CatalogTests(unittest.TestCase):
         self.repo = self.root / "repo"
         self.registry = self.root / "registry"
         self.output = self.root / "catalog"
+        # Local fixture repositories exercise catalog behavior without networking.
+        self.enterContext(patch.object(sources, "git_network_args", return_value=[
+            "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=always",
+        ]))
         schema = self.registry / "utilities" / "source.schema.json"
         schema.parent.mkdir(parents=True)
         shutil.copyfile(Path(sources.__file__).with_name("source.schema.json"), schema)

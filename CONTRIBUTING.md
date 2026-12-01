@@ -118,7 +118,7 @@ identity rules, and validation details.
 
 ## Validation
 
-Use Python 3.12–3.14 and Git. From the HoloHub repository root:
+Use Python 3.12–3.14 and Git 2.37 or newer. From the HoloHub repository root:
 
 ```bash
 python3 -m venv .venv

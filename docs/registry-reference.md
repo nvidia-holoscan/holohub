@@ -140,6 +140,10 @@ directories, and implementation files are rejected.
 
 `validate_sources.py` requires network access and checks every source:
 
+- Source connections use HTTPS and public IP addresses, without environment
+  proxies. Hosted-file redirects must meet the same restrictions. Git redirects
+  are disabled; register the final clone URL. Git 2.37 or newer is required to
+  pin validated addresses for the entire fetch, including later blob reads.
 - Git sources must be publicly fetchable at the exact `ref` and `path`. Only
   descriptor files are materialized from Git objects; no checkout, submodules,
   builds, or source scripts run. Missing revisions and paths fail validation.

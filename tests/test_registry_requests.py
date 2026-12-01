@@ -9,10 +9,12 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -275,6 +277,8 @@ class RequestTests(unittest.TestCase):
         calls = []
 
         def run(command, **options):
+            if command == ["git", "--version"]:
+                return subprocess.CompletedProcess(command, 0, stdout="git version 2.43.0\n")
             calls.append((command, options))
             if "missing" in command[-2]:
                 raise subprocess.CalledProcessError(128, command)
@@ -283,6 +287,9 @@ class RequestTests(unittest.TestCase):
         original = registry_requests.subprocess.run
         registry_requests.subprocess.run = run
         self.addCleanup(setattr, registry_requests.subprocess, "run", original)
+        self.enterContext(patch.object(socket, "getaddrinfo", return_value=[
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.215.14", 443)),
+        ]))
         self.assertEqual("release-1.0", registry_requests.default_branch("https://example.org/new.git"))
         command, options = calls[0]
         self.assertEqual(["ls-remote", "--symref", "--", "https://example.org/new.git", "HEAD"], command[-5:])
