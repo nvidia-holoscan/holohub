@@ -43,7 +43,7 @@ class RegistryWorkflowTests(unittest.TestCase):
         }
         (self.root / "event.json").write_text(json.dumps({"issue": self.responses["repos/example/registry/issues/42"]}))
         fake = self.root / "gh"
-        fake.write_text(f"#!{sys.executable}\n" + '''import json, os, pathlib, sys
+        fake.write_text(f"#!{sys.executable}\n" + '''import json, os, pathlib, subprocess, sys
 root = pathlib.Path(os.environ["FIXTURE_ROOT"])
 with (root / "calls").open("a") as stream:
     print(json.dumps(sys.argv[1:]), file=stream)
@@ -53,7 +53,10 @@ key = (args[3] if args[1] == "--method" else args[1]) if args[0] == "api" else "
 response = responses[key]
 if isinstance(response, dict) and "exit" in response:
     sys.exit(response["exit"])
-print(json.dumps(response) if isinstance(response, (dict, list)) else response)
+if args[:2] == ["pr", "list"] and "--jq" in args:
+    subprocess.run(["jq", "-r", args[args.index("--jq") + 1]], input=json.dumps(response), text=True, check=True)
+else:
+    print(json.dumps(response) if isinstance(response, (dict, list)) else response)
 ''')
         fake.chmod(0o755)
 
@@ -173,7 +176,12 @@ print(json.dumps(response) if isinstance(response, (dict, list)) else response)
 
     def test_refresh_updates_existing_proposals_without_reprocessing_issues(self):
         self.responses.update({
-            "pr list": "7\tautomation/registry-issue-42\tapproved-sha", "pr view": "updated-sha", "workflow run": "",
+            "pr list": [
+                {"number": 7, "headRefName": "automation/registry-issue-42", "headRefOid": "approved-sha", "isCrossRepository": False},
+                {"number": 8, "headRefName": "automation/registry-issue-43", "headRefOid": "fork-sha", "isCrossRepository": True},
+                {"number": 9, "headRefName": "other-change", "headRefOid": "other-sha", "isCrossRepository": False},
+            ],
+            "pr view": "updated-sha", "workflow run": "",
             "repos/example/registry/compare/base-sha...approved-sha": "1",
             "repos/example/registry/pulls/7/update-branch": "",
         })
@@ -186,8 +194,10 @@ print(json.dumps(response) if isinstance(response, (dict, list)) else response)
 
     def test_refresh_skips_current_proposals_and_continues_after_a_conflict(self):
         self.responses.update({
-            "pr list": "7\tautomation/registry-issue-42\tcurrent\n8\tautomation/registry-issue-43\tconflict\n"
-                       "9\tautomation/registry-issue-44\tapproved",
+            "pr list": [
+                {"number": number, "headRefName": f"automation/registry-issue-{issue}", "headRefOid": sha, "isCrossRepository": False}
+                for number, issue, sha in ((7, 42, "current"), (8, 43, "conflict"), (9, 44, "approved"))
+            ],
             "repos/example/registry/compare/base-sha...current": "0",
             "repos/example/registry/compare/base-sha...conflict": "1",
             "repos/example/registry/compare/base-sha...approved": "1",

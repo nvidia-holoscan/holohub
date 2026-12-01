@@ -590,7 +590,7 @@ class ReportTests(unittest.TestCase):
     def test_closing_the_issue_withdraws_an_open_pull_request(self):
         self.report({"status": "closed"})
         self.assertEqual("closed", self.pull["state"])
-        self.assertIn("Reopen the issue to try again.", self.comment["body"])
+        self.assertIn("Reopen the issue and ask a maintainer to approve it again.", self.comment["body"])
 
     def test_closing_after_merge_keeps_the_last_feedback(self):
         self.pull["state"] = "closed"
