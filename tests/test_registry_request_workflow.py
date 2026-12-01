@@ -3,6 +3,7 @@
 
 """Exercise the workflow's authorization and issue snapshots without GitHub writes."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -36,6 +37,7 @@ class RegistryWorkflowTests(unittest.TestCase):
         self.env = {
             **os.environ, "PATH": f"{self.root}:{os.environ['PATH']}", "FIXTURE_ROOT": str(self.root),
             "GITHUB_REPOSITORY": "example/registry", "GITHUB_ACTOR": "reviewer", "ISSUE_NUMBER": "42",
+            "APPROVED_BODY_SHA256": hashlib.sha256(b"approved").hexdigest(),
             "GITHUB_SHA": "base-sha", "GITHUB_RUN_ID": "123", "RUNNER_TEMP": str(self.root), "EVENT_NAME": "issues",
             "GITHUB_OUTPUT": str(self.root / "output"), "GITHUB_EVENT_PATH": str(self.root / "event.json"),
         }
@@ -51,7 +53,7 @@ key = (args[3] if args[1] == "--method" else args[1]) if args[0] == "api" else "
 response = responses[key]
 if isinstance(response, dict) and "exit" in response:
     sys.exit(response["exit"])
-print(json.dumps(response) if isinstance(response, dict) else response)
+print(json.dumps(response) if isinstance(response, (dict, list)) else response)
 ''')
         fake.chmod(0o755)
 
@@ -59,7 +61,11 @@ print(json.dumps(response) if isinstance(response, dict) else response)
         (self.root / "responses.json").write_text(json.dumps(self.responses))
         steps = self.jobs[job]["steps"]
         step = steps[0] if name is None else next(step for step in steps if step["name"] == name)
-        return subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step["run"]],
+        # Match GitHub's default shell unless the workflow explicitly selects bash.
+        shell = ["bash", "-e"]
+        if self.workflow.get("defaults", {}).get("run", {}).get("shell") == "bash":
+            shell = ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail"]
+        return subprocess.run([*shell, "-c", step["run"]],
                               env=self.env, capture_output=True, text=True, timeout=10)
 
     def calls(self):
@@ -88,23 +94,42 @@ print(json.dumps(response) if isinstance(response, dict) else response)
         self.assertEqual("authorize", self.jobs["request"]["needs"])
         self.assertEqual("needs.authorize.outputs.allowed == 'true'", self.jobs["request"]["if"])
         self.assertEqual("${{ steps.permission.outputs.allowed }}", self.jobs["authorize"]["outputs"]["allowed"])
+        triggers = self.workflow.get("on", self.workflow.get(True))
+        self.assertTrue(triggers["workflow_dispatch"]["inputs"]["body_sha256"]["required"])
+        snapshot = next(step for step in self.jobs["request"]["steps"] if step["name"] == "Read the approved issue snapshot")
+        self.assertEqual("${{ inputs.body_sha256 }}", snapshot["env"]["APPROVED_BODY_SHA256"])
         self.assertNotIn("contents", self.jobs["withdraw"]["permissions"])
         self.assertIn("github.event.action == 'closed'", self.jobs["withdraw"]["if"])
 
-    def test_issue_events_preserve_approved_body_despite_later_edits(self):
-        self.responses["repos/example/registry/issues/42"]["body"] = "unapproved replacement"
+    def test_older_approved_event_cannot_replace_a_newer_proposal(self):
+        self.responses["repos/example/registry/issues/42"]["body"] = "newer approved revision"
+        result = self.run_step("request", "Read the approved issue snapshot")
+        self.assertNotEqual(0, result.returncode)
+        self.assertFalse((self.root / "issue.json").exists())
+
+    def test_matching_event_is_not_rejected_for_metadata_only_changes(self):
+        self.responses["repos/example/registry/issues/42"]["updated_at"] = "2026-12-01T10:02:00Z"
         result = self.run_step("request", "Read the approved issue snapshot")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("approved", json.loads((self.root / "issue.json").read_text())["body"])
 
-    def test_dispatch_rejects_changes_during_queue_including_same_second(self):
+    def test_dispatch_rejects_body_edits_before_or_after_dispatch(self):
         self.env["EVENT_NAME"] = "workflow_dispatch"
-        for updated in ("2026-12-01T10:01:00Z", "2026-12-01T10:02:00Z"):
+        for updated in ("2026-12-01T10:00:30Z", "2026-12-01T10:01:00Z", "2026-12-01T10:02:00Z"):
             with self.subTest(updated=updated):
-                self.responses["repos/example/registry/issues/42"]["updated_at"] = updated
+                self.responses["repos/example/registry/issues/42"].update(body="unreviewed", updated_at=updated)
                 result = self.run_step("request", "Read the approved issue snapshot")
                 self.assertNotEqual(0, result.returncode)
                 self.assertFalse((self.root / "issue.json").exists())
+
+    def test_dispatch_hash_preserves_unicode_and_trailing_newlines(self):
+        self.env["EVENT_NAME"] = "workflow_dispatch"
+        body = "Review 🗂️\n\n"
+        self.env["APPROVED_BODY_SHA256"] = hashlib.sha256(body.encode()).hexdigest()
+        self.responses["repos/example/registry/issues/42"].update(body=body, updated_at="2026-12-01T10:02:00Z")
+        result = self.run_step("request", "Read the approved issue snapshot")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(body, json.loads((self.root / "issue.json").read_text())["body"])
 
     def test_dispatch_accepts_an_unchanged_reviewed_issue(self):
         self.env["EVENT_NAME"] = "workflow_dispatch"
@@ -121,15 +146,24 @@ print(json.dumps(response) if isinstance(response, dict) else response)
 
     def test_withdrawal_closes_only_matching_bot_proposals_without_processing_sources(self):
         self.responses["repos/example/registry/issues/42"] = "closed"
-        self.responses.update({"pr list": "7", "pr close": ""})
+        self.responses.update({"pr list": [
+            {"number": 7, "headRefName": "automation/registry-issue-42", "isCrossRepository": False},
+            {"number": 8, "headRefName": "automation/registry-issue-420", "isCrossRepository": False},
+            {"number": 9, "headRefName": "automation/registry-issue-42", "isCrossRepository": True},
+        ], "pr close": ""})
         result = self.run_step("withdraw")
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual([
-            ["api", "repos/example/registry/issues/42", "--jq", ".state"],
-            ["pr", "list", "--repo", "example/registry", "--app", "github-actions", "--state", "open",
-             "--head", "automation/registry-issue-42", "--json", "number", "--jq", ".[].number"],
-            ["pr", "close", "7", "--repo", "example/registry"],
-        ], self.calls())
+        closes = [call for call in self.calls() if call[:2] == ["pr", "close"]]
+        self.assertEqual([["pr", "close", "7", "--repo", "example/registry"]], closes)
+
+    def test_failed_proposal_lookup_fails_the_job(self):
+        self.responses["repos/example/registry/issues/42"] = "closed"
+        self.responses["pr list"] = {"exit": 1}
+        for job in ("withdraw", "refresh"):
+            with self.subTest(job=job):
+                result = self.run_step(job)
+                self.assertNotEqual(0, result.returncode)
+        self.assertFalse(any(call[:2] in (["pr", "close"], ["workflow", "run"]) for call in self.calls()))
 
     def test_stale_withdrawal_does_not_close_a_reopened_request(self):
         self.responses["repos/example/registry/issues/42"] = "open"

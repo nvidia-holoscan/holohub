@@ -22,9 +22,17 @@ on:
         description: Registration issue to process again
         required: true
         type: number
+      body_sha256:
+        description: SHA256 of the reviewed issue body (see CONTRIBUTING.md)
+        required: true
+        type: string
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   refresh:
@@ -41,8 +49,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh pr list --repo "$GITHUB_REPOSITORY" --app github-actions --state open --limit 100 \
-            --json number,headRefName,headRefOid \
-            --jq '.[] | select(.headRefName | test("^automation/registry-issue-[0-9]+$")) | [.number, .headRefName, .headRefOid] | @tsv' |
+            --json number,headRefName,headRefOid,isCrossRepository \
+            --jq '.[] | select(.isCrossRepository == false) | select(.headRefName | test("^automation/registry-issue-[0-9]+$")) | [.number, .headRefName, .headRefOid] | @tsv' |
             while IFS=$'\t' read -r number branch sha; do
               # A proposal may already include this push, or conflict independently.
               behind=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$sha" --jq .behind_by)
@@ -84,7 +92,9 @@ jobs:
           state=$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER" --jq .state)
           if [ "$state" = closed ]; then
             gh pr list --repo "$GITHUB_REPOSITORY" --app github-actions --state open \
-              --head "automation/registry-issue-$ISSUE_NUMBER" --json number --jq '.[].number' |
+              --head "automation/registry-issue-$ISSUE_NUMBER" --json number,headRefName,isCrossRepository |
+              jq -r --arg branch "automation/registry-issue-$ISSUE_NUMBER" \
+                '.[] | select(.headRefName == $branch and .isCrossRepository == false) | .number' |
               xargs -r -I{} gh pr close {} --repo "$GITHUB_REPOSITORY"
           fi
 
@@ -150,21 +160,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
+          APPROVED_BODY_SHA256: ${{ inputs.body_sha256 }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER" > "$RUNNER_TEMP/current-issue.json"
-          if [ "$EVENT_NAME" = workflow_dispatch ]; then
-            # Fail closed if the issue changed while this approval was queued.
-            started=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
-            jq -e --arg started "$started" '.updated_at < $started' "$RUNNER_TEMP/current-issue.json"
+          if [ "$(jq -r .state "$RUNNER_TEMP/current-issue.json")" = closed ]; then
+            # A withdrawal takes precedence; prepare will not parse the body.
+            cp "$RUNNER_TEMP/current-issue.json" "$RUNNER_TEMP/issue.json"
+          elif [ "$EVENT_NAME" = workflow_dispatch ]; then
+            # Bind approval to the saved body the maintainer actually reviewed.
+            actual=$(jq -j .body "$RUNNER_TEMP/current-issue.json" | sha256sum | cut -d ' ' -f 1)
+            test "$actual" = "$APPROVED_BODY_SHA256"
             cp "$RUNNER_TEMP/current-issue.json" "$RUNNER_TEMP/issue.json"
           else
-            # Use the authorized actor's immutable event, never a later edit.
+            # Concurrency does not order approvals: reject superseded snapshots.
+            jq -e --slurpfile event "$GITHUB_EVENT_PATH" \
+              '.body == $event[0].issue.body' "$RUNNER_TEMP/current-issue.json"
             jq '.issue' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/issue.json"
-          fi
-          # A withdrawal still takes precedence over the approved body.
-          if [ "$(jq -r .state "$RUNNER_TEMP/current-issue.json")" = closed ]; then
-            jq '.state = "closed"' "$RUNNER_TEMP/issue.json" > "$RUNNER_TEMP/closed-issue.json"
-            mv "$RUNNER_TEMP/closed-issue.json" "$RUNNER_TEMP/issue.json"
           fi
 
       - name: Prepare the registry change
