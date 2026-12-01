@@ -297,6 +297,7 @@ class SourceNetworkTests(unittest.TestCase):
                 do_POST = do_GET
 
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.load_cert_chain(certificate, key)
             with ThreadingHTTPServer(("127.0.0.1", 0), GitHandler) as server:
                 server.socket = context.wrap_socket(server.socket, server_side=True)
