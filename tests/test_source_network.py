@@ -4,15 +4,19 @@
 """Registered sources must connect only to the public addresses they validated."""
 
 from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import os
 from pathlib import Path
+import shutil
 import socket
 import ssl
 import subprocess
 import tempfile
+import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
 
 from utilities import validate_sources as sources
 from utilities import registry_requests
@@ -108,6 +112,30 @@ class SourceNetworkTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "public"):
                 sources.HostedSource({"url": "https://source.example"}).read("metadata.json")
             self.assertEqual([], connections)
+
+    def test_connection_tries_ipv4_when_ipv6_socket_creation_fails(self):
+        sock = Mock()
+        with patch.object(socket, "getaddrinfo", return_value=[
+            address_info("2606:4700:4700::1111"), address_info("93.184.215.14"),
+        ]) as resolve, patch.object(socket, "socket", side_effect=[OSError("IPv6 unavailable"), sock]):
+            self.assertIs(sock, network.public_connection(("source.example", 443), 30))
+        resolve.assert_called_once()
+        sock.connect.assert_called_once_with(("93.184.215.14", 443))
+        sock.close.assert_not_called()
+
+    def test_connection_closes_failed_sockets_and_preserves_the_last_error(self):
+        errors = [OSError("IPv6 unreachable"), OSError("IPv4 unreachable")]
+        sockets = [Mock(), Mock()]
+        for sock, error in zip(sockets, errors):
+            sock.connect.side_effect = error
+        with patch.object(socket, "getaddrinfo", return_value=[
+            address_info("2606:4700:4700::1111"), address_info("93.184.215.14"),
+        ]), patch.object(socket, "socket", side_effect=sockets):
+            with self.assertRaises(OSError) as raised:
+                network.public_connection(("source.example", 443), 30)
+        self.assertIs(errors[-1], raised.exception)
+        for sock in sockets:
+            sock.close.assert_called_once()
 
     def test_redirects_cannot_reach_private_hosts_or_downgrade_https(self):
         for target in ("https://127.0.0.1/private", "http://other.example/private", "/rebound"):
@@ -212,3 +240,86 @@ class SourceNetworkTests(unittest.TestCase):
             self.assertIn("http.followRedirects=false", command)
             self.assertIn("http.proxy=", command)
             self.assertIn("protocol.allow=never", command)
+
+    @unittest.skipUnless(shutil.which("openssl"), "openssl is required for the local HTTPS fixture")
+    def test_real_git_https_fetches_deferred_blobs_using_the_address_pin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "upstream.git"
+            env = network.git_environment()
+
+            def git(*args, input=None):
+                return subprocess.run([
+                    "git", "-c", "user.name=Source Test", "-c", "user.email=source-test@example.org",
+                    "--git-dir", str(repo), *args,
+                ], input=input, env=env, text=True, capture_output=True, check=True, timeout=10).stdout.strip()
+
+            git("init", "--bare", "--quiet")
+            content = '{"fixture": "deferred metadata"}\n'
+            blob = git("hash-object", "-w", "--stdin", input=content)
+            tree = git("mktree", input=f"100644 blob {blob}\tmetadata.json\n")
+            commit = git("commit-tree", tree, input="Source fixture\n")
+            git("update-ref", "refs/heads/main", commit)
+            git("config", "uploadpack.allowFilter", "true")
+            git("config", "uploadpack.allowAnySHA1InWant", "true")
+            certificate, key = root / "cert.pem", root / "key.pem"
+            subprocess.run([
+                "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                "-keyout", str(key), "-out", str(certificate), "-subj", "/CN=source.invalid",
+                "-addext", "subjectAltName=DNS:source.invalid",
+            ], capture_output=True, check=True, timeout=10)
+            requests = []
+
+            class GitHandler(BaseHTTPRequestHandler):
+                def log_message(self, *args):
+                    pass
+
+                def do_GET(self):
+                    requests.append(self.path)
+                    parts = urlsplit(self.path)
+                    result = subprocess.run(["git", "http-backend"], input=self.rfile.read(
+                        int(self.headers.get("Content-Length", "0")),
+                    ), env={
+                        **env, "GIT_PROJECT_ROOT": str(root), "GIT_HTTP_EXPORT_ALL": "1",
+                        "PATH_INFO": parts.path, "QUERY_STRING": parts.query, "REQUEST_METHOD": self.command,
+                        "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+                        "HTTP_GIT_PROTOCOL": self.headers.get("Git-Protocol", ""),
+                    }, capture_output=True, check=True, timeout=10)
+                    headers, _, body = result.stdout.partition(b"\r\n\r\n")
+                    self.send_response(200)
+                    for header in headers.decode().splitlines():
+                        name, value = header.split(":", 1)
+                        self.send_header(name, value.strip())
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                do_POST = do_GET
+
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(certificate, key)
+            with ThreadingHTTPServer(("127.0.0.1", 0), GitHandler) as server:
+                server.socket = context.wrap_socket(server.socket, server_side=True)
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    port = server.server_address[1]
+                    original_args = sources.git_network_args
+
+                    def fixture_args(url):
+                        return [*original_args(url), "-c", f"http.sslCAInfo={certificate}"]
+
+                    # Only the fixture address/trust root are substituted. Real
+                    # Git must use the generated pin for the unresolvable host.
+                    with patch.object(network, "public_addresses", return_value=[address_info("127.0.0.1", port)]), \
+                            patch.object(sources, "git_network_args", side_effect=fixture_args):
+                        source = sources.GitSource({"url": f"https://source.invalid:{port}/upstream.git", "ref": "main"},
+                                                   root / "fetched.git")
+                    objects = source._run("cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
+                    self.assertNotIn(blob, objects.decode().splitlines())
+                    initial_requests = len(requests)
+                    self.assertEqual(content.encode(), source.read("metadata.json"))
+                    self.assertGreater(len(requests), initial_requests)
+                finally:
+                    server.shutdown()
+                    thread.join()

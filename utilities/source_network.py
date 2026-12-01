@@ -51,10 +51,11 @@ def public_addresses(host, port):
 def public_connection(endpoint, timeout, source_address=None):
     """Connect to a validated numeric sockaddr, with no second DNS lookup."""
     addresses = public_addresses(*endpoint)
-    last_error = None
+    last_error = OSError("no public source address could be connected")
     for family, socktype, proto, _, target in addresses:
-        sock = socket.socket(family, socktype, proto)
+        sock = None
         try:
+            sock = socket.socket(family, socktype, proto)
             if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
                 sock.settimeout(timeout)
             if source_address:
@@ -62,7 +63,8 @@ def public_connection(endpoint, timeout, source_address=None):
             sock.connect(target)
             return sock
         except OSError as error:
-            sock.close()
+            if sock is not None:
+                sock.close()
             last_error = error
     raise last_error
 
