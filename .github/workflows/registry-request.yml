@@ -43,12 +43,40 @@ jobs:
             --jq '.[].headRefName | capture("^automation/registry-issue-(?<issue>[0-9]+)$").issue' |
             xargs -r -I{} gh workflow run registry-request.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f issue={}
 
-  request:
+  authorize:
     # Issues from the registration form, including edits that remove its headings.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (startsWith(github.event.issue.body, '### Kind') && contains(github.event.issue.body, '### Git revision')) ||
       (startsWith(github.event.changes.body.from, '### Kind') && contains(github.event.changes.body.from, '### Git revision'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      allowed: ${{ steps.permission.outputs.allowed }}
+    steps:
+      - name: Check who can trigger registry writes
+        id: permission
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          # Dispatch already requires repository write access (or actions:write
+          # for the refresh job above). Issue events are open to everyone.
+          if [ "$EVENT_NAME" = workflow_dispatch ]; then
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+          else
+            permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" --jq .permission)
+            case "$permission" in
+              admin|write) echo "allowed=true" >> "$GITHUB_OUTPUT" ;;
+              *) echo "allowed=false" >> "$GITHUB_OUTPUT" ;;
+            esac
+          fi
+
+  request:
+    needs: authorize
+    if: needs.authorize.outputs.allowed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:

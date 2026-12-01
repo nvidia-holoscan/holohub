@@ -99,7 +99,7 @@ class RequestTests(unittest.TestCase):
 
     def test_workflow_recognizes_the_form_headings(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/registry-request.yml").read_text(encoding="utf-8"))
-        condition = workflow["jobs"]["request"]["if"]
+        condition = workflow["jobs"]["authorize"]["if"]
         headings = set(re.findall(r"'### ([^']+)'", condition))
         self.assertEqual({registry_requests.LABELS[0], "Git revision"}, headings)
         self.assertLessEqual(headings, set(registry_requests.LABELS))

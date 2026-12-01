@@ -59,10 +59,12 @@ To **remove**, enter Kind and Name and tick Remove. Removal only deletes the
 HoloHub record. To rename, remove the old registration first, then register the
 new name after the removal merges.
 
-After submission, automation comments on the issue and opens a pull request
-when the request is valid. Correct errors by editing the issue; automation
-updates the pull request, so make changes through the issue. Closing the issue
-withdraws the request; reopening retries it. A maintainer reviews and merges
+Repository writers can trigger automation through issue changes. For community
+requests, a maintainer runs the **Registry request** workflow with the issue
+number after reviewing the submission or edits. Automation comments on the
+issue and opens or updates a pull request when the request is valid. Make
+changes through the issue; closing it withdraws the request when processed,
+and reopening allows it to be retried. A maintainer reviews and merges
 the pull request, which closes the issue. **A merged record is a completed
 registration.** Website publication is managed separately.
 
