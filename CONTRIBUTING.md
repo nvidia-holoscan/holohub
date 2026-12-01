@@ -61,9 +61,11 @@ new name after the removal merges.
 
 Repository writers can trigger automation through issue changes. For community
 requests, a maintainer runs the **Registry request** workflow with the issue
-number after reviewing the submission or edits. Automation comments on the
+number after reviewing the submission or edits. A queued dispatch is rejected if
+the issue changes before it runs. Updates from `main` refresh the existing
+proposal without accepting further issue edits. Automation comments on the
 issue and opens or updates a pull request when the request is valid. Make
-changes through the issue; closing it withdraws the request when processed,
+changes through the issue; closing it withdraws its open proposal,
 and reopening allows it to be retried. A maintainer reviews and merges
 the pull request, which closes the issue. **A merged record is a completed
 registration.** Website publication is managed separately.

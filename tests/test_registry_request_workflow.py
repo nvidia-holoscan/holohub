@@ -1,0 +1,169 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Exercise the workflow's authorization and issue snapshots without GitHub writes."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq is required by the workflow")
+class RegistryWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.workflow = yaml.safe_load((ROOT / ".github/workflows/registry-request.yml").read_text())
+        self.jobs = self.workflow["jobs"]
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.responses = {
+            "repos/example/registry/collaborators/reviewer/permission": "write",
+            "repos/example/registry/issues/42": {
+                "number": 42, "state": "open", "body": "approved", "updated_at": "2026-12-01T10:00:00Z",
+            },
+            "repos/example/registry/actions/runs/123": "2026-12-01T10:01:00Z",
+        }
+        self.env = {
+            **os.environ, "PATH": f"{self.root}:{os.environ['PATH']}", "FIXTURE_ROOT": str(self.root),
+            "GITHUB_REPOSITORY": "example/registry", "GITHUB_ACTOR": "reviewer", "ISSUE_NUMBER": "42",
+            "GITHUB_SHA": "base-sha", "GITHUB_RUN_ID": "123", "RUNNER_TEMP": str(self.root), "EVENT_NAME": "issues",
+            "GITHUB_OUTPUT": str(self.root / "output"), "GITHUB_EVENT_PATH": str(self.root / "event.json"),
+        }
+        (self.root / "event.json").write_text(json.dumps({"issue": self.responses["repos/example/registry/issues/42"]}))
+        fake = self.root / "gh"
+        fake.write_text(f"#!{sys.executable}\n" + '''import json, os, pathlib, sys
+root = pathlib.Path(os.environ["FIXTURE_ROOT"])
+with (root / "calls").open("a") as stream:
+    print(json.dumps(sys.argv[1:]), file=stream)
+responses = json.loads((root / "responses.json").read_text())
+args = sys.argv[1:]
+key = (args[3] if args[1] == "--method" else args[1]) if args[0] == "api" else " ".join(args[:2])
+response = responses[key]
+if isinstance(response, dict) and "exit" in response:
+    sys.exit(response["exit"])
+print(json.dumps(response) if isinstance(response, dict) else response)
+''')
+        fake.chmod(0o755)
+
+    def run_step(self, job, name=None):
+        (self.root / "responses.json").write_text(json.dumps(self.responses))
+        steps = self.jobs[job]["steps"]
+        step = steps[0] if name is None else next(step for step in steps if step["name"] == name)
+        return subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step["run"]],
+                              env=self.env, capture_output=True, text=True, timeout=10)
+
+    def calls(self):
+        return [json.loads(line) for line in (self.root / "calls").read_text().splitlines()]
+
+    def test_only_writers_can_authorize_issue_events_and_dispatches(self):
+        for event in ("issues", "workflow_dispatch"):
+            for permission in ("admin", "write", "read", "triage", "none"):
+                with self.subTest(event=event, permission=permission):
+                    self.env["EVENT_NAME"] = event
+                    self.responses["repos/example/registry/collaborators/reviewer/permission"] = permission
+                    (self.root / "output").write_text("")
+                    result = self.run_step("authorize")
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    expected = "true" if permission in ("admin", "write") else "false"
+                    self.assertEqual(f"allowed={expected}\n", (self.root / "output").read_text())
+
+    def test_permission_lookup_failure_never_authorizes(self):
+        self.responses["repos/example/registry/collaborators/reviewer/permission"] = {"exit": 1}
+        result = self.run_step("authorize")
+        self.assertNotEqual(0, result.returncode)
+        self.assertFalse((self.root / "output").exists())
+
+    def test_writer_job_depends_on_read_only_authorization(self):
+        self.assertEqual({"contents": "read"}, self.jobs["authorize"]["permissions"])
+        self.assertEqual("authorize", self.jobs["request"]["needs"])
+        self.assertEqual("needs.authorize.outputs.allowed == 'true'", self.jobs["request"]["if"])
+        self.assertEqual("${{ steps.permission.outputs.allowed }}", self.jobs["authorize"]["outputs"]["allowed"])
+        self.assertNotIn("contents", self.jobs["withdraw"]["permissions"])
+        self.assertIn("github.event.action == 'closed'", self.jobs["withdraw"]["if"])
+
+    def test_issue_events_preserve_approved_body_despite_later_edits(self):
+        self.responses["repos/example/registry/issues/42"]["body"] = "unapproved replacement"
+        result = self.run_step("request", "Read the approved issue snapshot")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("approved", json.loads((self.root / "issue.json").read_text())["body"])
+
+    def test_dispatch_rejects_changes_during_queue_including_same_second(self):
+        self.env["EVENT_NAME"] = "workflow_dispatch"
+        for updated in ("2026-12-01T10:01:00Z", "2026-12-01T10:02:00Z"):
+            with self.subTest(updated=updated):
+                self.responses["repos/example/registry/issues/42"]["updated_at"] = updated
+                result = self.run_step("request", "Read the approved issue snapshot")
+                self.assertNotEqual(0, result.returncode)
+                self.assertFalse((self.root / "issue.json").exists())
+
+    def test_dispatch_accepts_an_unchanged_reviewed_issue(self):
+        self.env["EVENT_NAME"] = "workflow_dispatch"
+        result = self.run_step("request", "Read the approved issue snapshot")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(self.responses["repos/example/registry/issues/42"],
+                         json.loads((self.root / "issue.json").read_text()))
+
+    def test_current_closed_state_overrides_an_older_open_event(self):
+        self.responses["repos/example/registry/issues/42"]["state"] = "closed"
+        result = self.run_step("request", "Read the approved issue snapshot")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("closed", json.loads((self.root / "issue.json").read_text())["state"])
+
+    def test_withdrawal_closes_only_matching_bot_proposals_without_processing_sources(self):
+        self.responses["repos/example/registry/issues/42"] = "closed"
+        self.responses.update({"pr list": "7", "pr close": ""})
+        result = self.run_step("withdraw")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([
+            ["api", "repos/example/registry/issues/42", "--jq", ".state"],
+            ["pr", "list", "--repo", "example/registry", "--app", "github-actions", "--state", "open",
+             "--head", "automation/registry-issue-42", "--json", "number", "--jq", ".[].number"],
+            ["pr", "close", "7", "--repo", "example/registry"],
+        ], self.calls())
+
+    def test_stale_withdrawal_does_not_close_a_reopened_request(self):
+        self.responses["repos/example/registry/issues/42"] = "open"
+        result = self.run_step("withdraw")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(1, len(self.calls()))
+
+    def test_refresh_updates_existing_proposals_without_reprocessing_issues(self):
+        self.responses.update({
+            "pr list": "7\tautomation/registry-issue-42\tapproved-sha", "pr view": "updated-sha", "workflow run": "",
+            "repos/example/registry/compare/base-sha...approved-sha": "1",
+            "repos/example/registry/pulls/7/update-branch": "",
+        })
+        result = self.run_step("refresh")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["api", "--method", "PUT", "repos/example/registry/pulls/7/update-branch",
+                          "-f", "expected_head_sha=approved-sha"], self.calls()[2])
+        self.assertEqual(["workflow", "run", "validate-registry.yml", "--repo", "example/registry",
+                          "--ref", "automation/registry-issue-42"], self.calls()[4])
+
+    def test_refresh_skips_current_proposals_and_continues_after_a_conflict(self):
+        self.responses.update({
+            "pr list": "7\tautomation/registry-issue-42\tcurrent\n8\tautomation/registry-issue-43\tconflict\n"
+                       "9\tautomation/registry-issue-44\tapproved",
+            "repos/example/registry/compare/base-sha...current": "0",
+            "repos/example/registry/compare/base-sha...conflict": "1",
+            "repos/example/registry/compare/base-sha...approved": "1",
+            "repos/example/registry/pulls/8/update-branch": {"exit": 1},
+            "repos/example/registry/pulls/9/update-branch": "",
+            "pr view": "updated", "workflow run": "",
+        })
+        result = self.run_step("refresh")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("Could not refresh proposal #8", result.stdout)
+        dispatches = [call for call in self.calls() if call[:2] == ["workflow", "run"]]
+        self.assertEqual(1, len(dispatches))
+        self.assertEqual("automation/registry-issue-44", dispatches[0][-1])
