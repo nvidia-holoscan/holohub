@@ -54,7 +54,15 @@ jobs:
             while IFS=$'\t' read -r number branch sha; do
               # A proposal may already include this push, or conflict independently.
               behind=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$sha" --jq .behind_by)
-              if [ "$behind" = 0 ]; then continue; fi
+              if [ "$behind" = 0 ]; then
+                # Recover a dispatch that failed after an earlier branch update.
+                runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow validate-registry.yml \
+                  --commit "$sha" --limit 1 --json databaseId --jq length)
+                if [ "$runs" = 0 ]; then
+                  gh workflow run validate-registry.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
+                fi
+                continue
+              fi
               if ! gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$number/update-branch" -f expected_head_sha="$sha"; then
                 echo "::warning::Could not refresh proposal #$number; continuing with other proposals"
                 continue
@@ -175,7 +183,7 @@ jobs:
             # Concurrency does not order approvals: reject superseded snapshots.
             jq -e --slurpfile event "$GITHUB_EVENT_PATH" \
               '.body == $event[0].issue.body' "$RUNNER_TEMP/current-issue.json"
-            jq '.issue' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/issue.json"
+            cp "$RUNNER_TEMP/current-issue.json" "$RUNNER_TEMP/issue.json"
           fi
 
       - name: Prepare the registry change

@@ -53,7 +53,7 @@ key = (args[3] if args[1] == "--method" else args[1]) if args[0] == "api" else "
 response = responses[key]
 if isinstance(response, dict) and "exit" in response:
     sys.exit(response["exit"])
-if args[:2] == ["pr", "list"] and "--jq" in args:
+if args[:2] in (["pr", "list"], ["run", "list"]) and "--jq" in args:
     subprocess.run(["jq", "-r", args[args.index("--jq") + 1]], input=json.dumps(response), text=True, check=True)
 else:
     print(json.dumps(response) if isinstance(response, (dict, list)) else response)
@@ -147,6 +147,13 @@ else:
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("closed", json.loads((self.root / "issue.json").read_text())["state"])
 
+    def test_delayed_edit_of_a_closed_issue_preserves_its_reopened_state(self):
+        issue = {**self.responses["repos/example/registry/issues/42"], "state": "closed"}
+        (self.root / "event.json").write_text(json.dumps({"issue": issue}))
+        result = self.run_step("request", "Read the approved issue snapshot")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("open", json.loads((self.root / "issue.json").read_text())["state"])
+
     def test_withdrawal_closes_only_matching_bot_proposals_without_processing_sources(self):
         self.responses["repos/example/registry/issues/42"] = "closed"
         self.responses.update({"pr list": [
@@ -201,6 +208,7 @@ else:
             "repos/example/registry/compare/base-sha...current": "0",
             "repos/example/registry/compare/base-sha...conflict": "1",
             "repos/example/registry/compare/base-sha...approved": "1",
+            "run list": [{"databaseId": 123}],
             "repos/example/registry/pulls/8/update-branch": {"exit": 1},
             "repos/example/registry/pulls/9/update-branch": "",
             "pr view": "updated", "workflow run": "",
@@ -211,3 +219,22 @@ else:
         dispatches = [call for call in self.calls() if call[:2] == ["workflow", "run"]]
         self.assertEqual(1, len(dispatches))
         self.assertEqual("automation/registry-issue-44", dispatches[0][-1])
+
+    def test_refresh_retries_missing_validation_after_a_completed_branch_update(self):
+        self.responses.update({
+            "pr list": [{"number": 7, "headRefName": "automation/registry-issue-42",
+                         "headRefOid": "current", "isCrossRepository": False}],
+            "repos/example/registry/compare/base-sha...current": "0",
+            "run list": [], "workflow run": {"exit": 1},
+        })
+        failed = self.run_step("refresh")
+        self.assertNotEqual(0, failed.returncode)
+        self.responses["workflow run"] = ""
+        (self.root / "calls").write_text("")
+        retried = self.run_step("refresh")
+        self.assertEqual(0, retried.returncode, retried.stderr)
+        self.assertEqual(["workflow", "run", "validate-registry.yml", "--repo", "example/registry",
+                          "--ref", "automation/registry-issue-42"], self.calls()[-1])
+        lookup = next(call for call in self.calls() if call[:2] == ["run", "list"])
+        self.assertEqual("validate-registry.yml", lookup[lookup.index("--workflow") + 1])
+        self.assertEqual("current", lookup[lookup.index("--commit") + 1])
