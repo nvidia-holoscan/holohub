@@ -8,7 +8,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        HoloHub records where each project lives. Its code, descriptions, and tags stay in the project's own repository. After you submit this form, a bot checks your request, renames the issue after it, and opens a pull request for the maintainers to review.
+        HoloHub records where each project lives. Its code, descriptions, and tags stay in the project's own repository. For community submissions and edits, a maintainer reviews the request and runs the Registry request workflow with its issue number and the reviewed body hash, as described in the [contribution guide](https://github.com/nvidia-holoscan/holohub/blob/main/CONTRIBUTING.md#request-a-registration-change). The bot then checks your request, renames the issue after it, and opens a pull request for the maintainers to review.
 
         **Register a new source:** fill in every required field below. To prepare your project first, see the guides for creating an [application](https://github.com/nvidia-holoscan/holohub/blob/main/applications/README.md#create-a-new-application), [module](https://github.com/nvidia-holoscan/holohub/blob/main/modules/README.md#create-a-new-module), [tutorial](https://github.com/nvidia-holoscan/holohub/blob/main/tutorials/README.md#create-a-new-tutorial), [benchmark](https://github.com/nvidia-holoscan/holohub/blob/main/benchmarks/README.md#create-a-new-benchmark), or [skill](https://github.com/nvidia-holoscan/holohub/blob/main/skills/README.md#create-a-new-skill). Check for an existing registration first; a project already covered by a registered collection does not need a separate record.
 

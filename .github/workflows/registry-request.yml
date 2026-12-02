@@ -6,7 +6,7 @@ name: Registry request
 on:
   issues:
     types: [opened, edited, reopened, closed]
-  # Rebuild open proposals after registry changes so they stay current and mergeable.
+  # Update existing proposals from main without rereading unapproved issue edits.
   push:
     branches: [main]
     paths:
@@ -22,9 +22,17 @@ on:
         description: Registration issue to process again
         required: true
         type: number
+      body_sha256:
+        description: SHA256 of the reviewed issue body (see CONTRIBUTING.md)
+        required: true
+        type: string
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   refresh:
@@ -33,22 +41,113 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: write
-      pull-requests: read
+      contents: write
+      pull-requests: write
     steps:
-      - name: Process requests with open pull requests again
+      - name: Update open proposals from the base branch
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh pr list --repo "$GITHUB_REPOSITORY" --app github-actions --state open --limit 100 --json headRefName \
-            --jq '.[].headRefName | capture("^automation/registry-issue-(?<issue>[0-9]+)$").issue' |
-            xargs -r -I{} gh workflow run registry-request.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f issue={}
+          gh pr list --repo "$GITHUB_REPOSITORY" --app github-actions --state open --limit 100 \
+            --json number,headRefName,headRefOid,isCrossRepository \
+            --jq '.[] | select(.isCrossRepository == false) | select(.headRefName | test("^automation/registry-issue-[0-9]+$")) | [.number, .headRefName, .headRefOid] | @tsv' |
+          {
+            failed=0
+            while IFS=$'\t' read -r number branch sha; do
+              # A proposal may already include this push, or conflict independently.
+              behind=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$sha" --jq .behind_by)
+              if [ "$behind" = 0 ]; then
+                # Recover a dispatch that failed after an earlier branch update.
+                if ! runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow validate-registry.yml \
+                  --commit "$sha" --limit 1 --json databaseId --jq length); then
+                  echo "::error::Could not look up validation for proposal #$number; continuing with other proposals"
+                  failed=1
+                  continue
+                fi
+                if [ "$runs" = 0 ]; then
+                  if ! gh workflow run validate-registry.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"; then
+                    echo "::error::Could not dispatch validation for proposal #$number; continuing with other proposals"
+                    failed=1
+                  fi
+                fi
+                continue
+              fi
+              if ! gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$number/update-branch" -f expected_head_sha="$sha"; then
+                echo "::warning::Could not refresh proposal #$number; continuing with other proposals"
+                continue
+              fi
+              # The update endpoint returns before its merge finishes.
+              for attempt in {1..30}; do
+                updated=$(gh pr view "$number" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)
+                if [ "$updated" != "$sha" ]; then break; fi
+                sleep 2
+              done
+              if [ "$updated" = "$sha" ]; then
+                echo "::warning::Timed out refreshing proposal #$number; continuing with other proposals"
+                continue
+              fi
+              if ! gh workflow run validate-registry.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"; then
+                echo "::error::Could not dispatch validation for proposal #$number; continuing with other proposals"
+                failed=1
+              fi
+            done
+            exit "$failed"
+          }
 
-  request:
+  withdraw:
+    if: github.event_name == 'issues' && github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: registry-request-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    permissions:
+      issues: read
+      pull-requests: write
+    steps:
+      - name: Close the withdrawn request's proposal
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          # A queued close event must not withdraw a subsequently reopened issue.
+          state=$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER" --jq .state)
+          if [ "$state" = closed ]; then
+            gh pr list --repo "$GITHUB_REPOSITORY" --app github-actions --state open \
+              --head "automation/registry-issue-$ISSUE_NUMBER" --json number,headRefName,isCrossRepository |
+              jq -r --arg branch "automation/registry-issue-$ISSUE_NUMBER" \
+                '.[] | select(.headRefName == $branch and .isCrossRepository == false) | .number' |
+              xargs -r -I{} gh pr close {} --repo "$GITHUB_REPOSITORY"
+          fi
+
+  authorize:
     # Issues from the registration form, including edits that remove its headings.
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (startsWith(github.event.issue.body, '### Kind') && contains(github.event.issue.body, '### Git revision')) ||
-      (startsWith(github.event.changes.body.from, '### Kind') && contains(github.event.changes.body.from, '### Git revision'))
+      (github.event.action != 'closed' &&
+      ((startsWith(github.event.issue.body, '### Kind') && contains(github.event.issue.body, '### Git revision')) ||
+      (startsWith(github.event.changes.body.from, '### Kind') && contains(github.event.changes.body.from, '### Git revision'))))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      allowed: ${{ steps.permission.outputs.allowed }}
+    steps:
+      - name: Check who can trigger registry writes
+        id: permission
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" --jq .permission)
+          case "$permission" in
+            admin|write) echo "allowed=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "allowed=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+  request:
+    needs: authorize
+    if: needs.authorize.outputs.allowed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
@@ -79,11 +178,27 @@ jobs:
         # asks a Git repository only for its default branch and public issue tracker.
         run: python -m pip install --disable-pip-version-check -c requirement.txt jsonschema rfc3986-validator
 
-      - name: Read the current issue
-        # Queued runs process the latest issue state, not the event's snapshot.
+      - name: Read the approved issue snapshot
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER" > "$RUNNER_TEMP/issue.json"
+          EVENT_NAME: ${{ github.event_name }}
+          APPROVED_BODY_SHA256: ${{ inputs.body_sha256 }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER" > "$RUNNER_TEMP/current-issue.json"
+          if [ "$(jq -r .state "$RUNNER_TEMP/current-issue.json")" = closed ]; then
+            # A withdrawal takes precedence; prepare will not parse the body.
+            cp "$RUNNER_TEMP/current-issue.json" "$RUNNER_TEMP/issue.json"
+          elif [ "$EVENT_NAME" = workflow_dispatch ]; then
+            # Bind approval to the saved body the maintainer actually reviewed.
+            actual=$(jq -j .body "$RUNNER_TEMP/current-issue.json" | sha256sum | cut -d ' ' -f 1)
+            test "$actual" = "$APPROVED_BODY_SHA256"
+            cp "$RUNNER_TEMP/current-issue.json" "$RUNNER_TEMP/issue.json"
+          else
+            # Concurrency does not order approvals: reject superseded snapshots.
+            jq -e --slurpfile event "$GITHUB_EVENT_PATH" \
+              '.body == $event[0].issue.body' "$RUNNER_TEMP/current-issue.json"
+            cp "$RUNNER_TEMP/current-issue.json" "$RUNNER_TEMP/issue.json"
+          fi
 
       - name: Prepare the registry change
         id: prepare

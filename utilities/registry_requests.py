@@ -362,7 +362,7 @@ def report(repository, number, result, branch, pull_url="", run_url="", failed=F
             api(f"repos/{repository}/pulls/{pull['number']}", "PATCH", {"state": "closed"})
     if failed:
         parts = [f"The registry automation did not finish; a maintainer can check [the workflow run]({run_url}). "
-                 "Edit or reopen this issue to retry."]
+                 "Ask a maintainer to review the current request and run the Registry request workflow again."]
         if pull_url:
             parts.append(f"Pull request: {pull_url}")
     elif status == "ready":
@@ -382,10 +382,10 @@ def report(repository, number, result, branch, pull_url="", run_url="", failed=F
     elif status == "closed":
         if not withdrawn:
             return  # Merged or never proposed: keep the latest feedback.
-        parts = ["This request was closed, so its pull request was closed too. Reopen the issue to try again."]
+        parts = ["This request was closed, so its pull request was closed too. Reopen the issue and ask a maintainer to approve it again."]
     else:
         parts = [
-            "This request needs a change before it can be proposed. Edit the issue to fix the following:",
+            "This request needs a change before it can be proposed. Fix the following, then ask a maintainer to review it and run the Registry request workflow again:",
             "\n".join(f"    {line}" for line in result.get("message", "Invalid request.")[:6000].splitlines()),
         ]
     if withdrawn and status != "closed":

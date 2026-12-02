@@ -59,10 +59,24 @@ To **remove**, enter Kind and Name and tick Remove. Removal only deletes the
 HoloHub record. To rename, remove the old registration first, then register the
 new name after the removal merges.
 
-After submission, automation comments on the issue and opens a pull request
-when the request is valid. Correct errors by editing the issue; automation
-updates the pull request, so make changes through the issue. Closing the issue
-withdraws the request; reopening retries it. A maintainer reviews and merges
+Repository writers can trigger automation through issue changes. For community
+requests, a maintainer runs the **Registry request** workflow with the issue
+number and SHA256 of the reviewed body. Save and review the same snapshot before
+approving it (replace `123` with the issue number):
+
+```bash
+gh api repos/nvidia-holoscan/holohub/issues/123 > registry-request.json
+jq -r .body registry-request.json  # Review this saved body before continuing.
+body_sha256=$(jq -j .body registry-request.json | sha256sum | cut -d ' ' -f 1)
+gh workflow run registry-request.yml --repo nvidia-holoscan/holohub -f issue=123 -f body_sha256="$body_sha256"
+```
+
+Automation rejects a dispatch if the body no longer matches the reviewed hash,
+and rejects issue-event snapshots superseded by another edit. Updates from `main`
+refresh the existing proposal without accepting further issue edits. Automation comments on the
+issue and opens or updates a pull request when the request is valid. Make
+changes through the issue; closing it withdraws its open proposal,
+and reopening allows it to be retried. A maintainer reviews and merges
 the pull request, which closes the issue. **A merged record is a completed
 registration.** Website publication is managed separately.
 
