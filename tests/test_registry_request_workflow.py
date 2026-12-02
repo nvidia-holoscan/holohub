@@ -50,7 +50,7 @@ with (root / "calls").open("a") as stream:
 responses = json.loads((root / "responses.json").read_text())
 args = sys.argv[1:]
 key = (args[3] if args[1] == "--method" else args[1]) if args[0] == "api" else " ".join(args[:2])
-response = responses[key]
+response = responses[" ".join(args) if " ".join(args) in responses else key]
 if isinstance(response, dict) and "exit" in response:
     sys.exit(response["exit"])
 if args[:2] in (["pr", "list"], ["run", "list"]) and "--jq" in args:
@@ -238,3 +238,29 @@ else:
         lookup = next(call for call in self.calls() if call[:2] == ["run", "list"])
         self.assertEqual("validate-registry.yml", lookup[lookup.index("--workflow") + 1])
         self.assertEqual("current", lookup[lookup.index("--commit") + 1])
+
+    def test_refresh_continues_after_validation_lookup_or_dispatch_errors(self):
+        for failure in ("lookup", "recovery dispatch", "updated dispatch"):
+            with self.subTest(failure=failure):
+                (self.root / "calls").write_text("")
+                self.responses.update({
+                    "pr list": [
+                        {"number": number, "headRefName": f"automation/registry-issue-{issue}",
+                         "headRefOid": sha, "isCrossRepository": False}
+                        for number, issue, sha in ((7, 42, "first"), (8, 43, "second"))
+                    ],
+                    "repos/example/registry/compare/base-sha...first": "1" if failure == "updated dispatch" else "0",
+                    "repos/example/registry/compare/base-sha...second": "1",
+                    "repos/example/registry/pulls/7/update-branch": "",
+                    "repos/example/registry/pulls/8/update-branch": "",
+                    "run list": {"exit": 1} if failure == "lookup" else [],
+                    "pr view": "updated", "workflow run": "",
+                    "workflow run validate-registry.yml --repo example/registry --ref automation/registry-issue-42": {"exit": 1},
+                })
+                result = self.run_step("refresh")
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn("proposal #7", result.stdout)
+                self.assertIn(["api", "--method", "PUT", "repos/example/registry/pulls/8/update-branch",
+                               "-f", "expected_head_sha=second"], self.calls())
+                self.assertEqual(["workflow", "run", "validate-registry.yml", "--repo", "example/registry",
+                                  "--ref", "automation/registry-issue-43"], self.calls()[-1])

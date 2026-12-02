@@ -51,15 +51,24 @@ jobs:
           gh pr list --repo "$GITHUB_REPOSITORY" --app github-actions --state open --limit 100 \
             --json number,headRefName,headRefOid,isCrossRepository \
             --jq '.[] | select(.isCrossRepository == false) | select(.headRefName | test("^automation/registry-issue-[0-9]+$")) | [.number, .headRefName, .headRefOid] | @tsv' |
+          {
+            failed=0
             while IFS=$'\t' read -r number branch sha; do
               # A proposal may already include this push, or conflict independently.
               behind=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$sha" --jq .behind_by)
               if [ "$behind" = 0 ]; then
                 # Recover a dispatch that failed after an earlier branch update.
-                runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow validate-registry.yml \
-                  --commit "$sha" --limit 1 --json databaseId --jq length)
+                if ! runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow validate-registry.yml \
+                  --commit "$sha" --limit 1 --json databaseId --jq length); then
+                  echo "::error::Could not look up validation for proposal #$number; continuing with other proposals"
+                  failed=1
+                  continue
+                fi
                 if [ "$runs" = 0 ]; then
-                  gh workflow run validate-registry.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
+                  if ! gh workflow run validate-registry.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"; then
+                    echo "::error::Could not dispatch validation for proposal #$number; continuing with other proposals"
+                    failed=1
+                  fi
                 fi
                 continue
               fi
@@ -77,8 +86,13 @@ jobs:
                 echo "::warning::Timed out refreshing proposal #$number; continuing with other proposals"
                 continue
               fi
-              gh workflow run validate-registry.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
+              if ! gh workflow run validate-registry.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"; then
+                echo "::error::Could not dispatch validation for proposal #$number; continuing with other proposals"
+                failed=1
+              fi
             done
+            exit "$failed"
+          }
 
   withdraw:
     if: github.event_name == 'issues' && github.event.action == 'closed'
