@@ -89,7 +89,7 @@ class SourceNetworkTests(unittest.TestCase):
 
     def test_hosted_rejects_nonpublic_addresses_before_connecting(self):
         for address in ("127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.0.1", "224.0.0.1",
-                        "::1", "fc00::1", "fe80::1", "ff02::1", "::ffff:127.0.0.1",
+                        "::1", "fc00::1", "fe80::1", "fec0::1", "ff02::1", "::ffff:127.0.0.1",
                         "64:ff9b::a00:1", "2002:7f00:1::"):
             with self.subTest(address=address), transport([OK], [[address_info(address)]]) as (connections, _, _):
                 with self.assertRaisesRegex(ValueError, "public"):
@@ -122,6 +122,13 @@ class SourceNetworkTests(unittest.TestCase):
         resolve.assert_called_once()
         sock.connect.assert_called_once_with(("93.184.215.14", 443))
         sock.close.assert_not_called()
+
+    def test_connection_rejects_site_local_addresses_before_creating_socket(self):
+        with patch.object(socket, "getaddrinfo", return_value=[address_info("fec0::1")]), \
+                patch.object(socket, "socket") as create_socket:
+            with self.assertRaisesRegex(ValueError, "public"):
+                network.public_connection(("source.example", 443), 30)
+            create_socket.assert_not_called()
 
     def test_connection_closes_failed_sockets_and_preserves_the_last_error(self):
         errors = [OSError("IPv6 unreachable"), OSError("IPv4 unreachable")]
@@ -185,6 +192,14 @@ class SourceNetworkTests(unittest.TestCase):
                 patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "git version 2.36.0\n")):
             with self.assertRaisesRegex(ValueError, "Git 2.37"):
                 network.git_network_args("https://source.example/repo.git")
+
+    def test_git_rejects_site_local_addresses_before_running_commands(self):
+        result = subprocess.CompletedProcess([], 0, "git version 2.39.5\n")
+        with patch.object(socket, "getaddrinfo", return_value=[address_info("fec0::1")]), \
+                patch.object(subprocess, "run", return_value=result) as run:
+            with self.assertRaisesRegex(ValueError, "public"):
+                network.git_network_args("https://source.example/repo.git")
+            run.assert_not_called()
 
     def test_git_public_ipv6_literals_need_no_libcurl_hostname_override(self):
         with patch.object(socket, "getaddrinfo", return_value=[address_info("2606:4700:4700::1111")]):

@@ -38,9 +38,10 @@ def public_addresses(host, port):
         raise ValueError(f"source host {host!r} has no public addresses")
     for family, _, _, _, target in addresses:
         address = ipaddress.ip_address(target[0])
-        # is_global alone includes multicast and some IPv6 transition ranges.
+        # is_global alone includes multicast, site-local and some IPv6 transition ranges.
         if (family not in (socket.AF_INET, socket.AF_INET6)
                 or not address.is_global or address.is_multicast or address.is_reserved
+                or getattr(address, "is_site_local", False)
                 or getattr(address, "sixtofour", None) is not None
                 or getattr(address, "teredo", None) is not None
                 or "%" in target[0]):
