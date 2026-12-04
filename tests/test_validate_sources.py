@@ -45,6 +45,11 @@ class SourceTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.project = self.root / "example"
         self.project.mkdir()
+        # These tests exercise Git objects from local fixtures. Network policy is
+        # covered separately; production callers cannot enable local transports.
+        self.enterContext(patch.object(sources, "git_network_args", return_value=[
+            "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=always",
+        ]))
 
     def write_metadata(self, relative="metadata.json", kind="module", name=None):
         path = self.project / relative

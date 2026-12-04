@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
@@ -18,8 +19,10 @@ from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry
 
 try:
+    from .source_network import git_environment, git_network_args
     from .validate_registry import KIND_DIRECTORIES, SCHEMA_PATH, read_json, source_identity, validate_registry
 except ImportError:
+    from source_network import git_environment, git_network_args
     from validate_registry import KIND_DIRECTORIES, SCHEMA_PATH, read_json, source_identity, validate_registry
 
 
@@ -111,11 +114,14 @@ def looks_like_git_repository(url):
 
 def default_branch(url):
     """Ask the repository which branch HEAD points to, without credentials or prompts."""
-    command = ["git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "ls-remote", "--symref", "--", url, "HEAD"]
     try:
-        result = subprocess.run(command, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, text=True, capture_output=True, timeout=60, check=True)
+        command = ["git", *git_network_args(url), "ls-remote", "--symref", "--", url, "HEAD"]
+        # Do not inherit URL rewrites or proxy settings from a local repository.
+        with tempfile.TemporaryDirectory(prefix="holohub-remote-") as directory:
+            result = subprocess.run(command, cwd=directory, env=git_environment(), text=True,
+                                    capture_output=True, timeout=60, check=True)
         found = re.search(r"^ref: refs/heads/(\S+)\tHEAD$", result.stdout, re.MULTILINE)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         found = None
     if found is None:
         raise RequestError(f"Could not find the default branch of {url}. Check that the repository is public, or enter a Git revision.")
