@@ -417,12 +417,30 @@ class RequestTests(unittest.TestCase):
 
     def test_fetch_json_rejects_oversized_responses(self):
         limit = registry_requests.MAX_API_BYTES
-        with patch.object(registry_requests, "urlopen", return_value=io.BytesIO(b'{"ok": true}')):
-            self.assertEqual({"ok": True}, registry_requests.fetch_json("https://api.github.com/repos/owner/new"))
+        url = "https://api.github.com/repos/owner/new"
+
+        class RecordingResponse(io.BytesIO):
+            """Records the size of every read, so an unbounded read() is detectable."""
+
+            def __init__(self, content):
+                super().__init__(content)
+                self.read_sizes = []
+
+            def read(self, size=-1):
+                self.read_sizes.append(size)
+                return super().read(size)
+
+        response = RecordingResponse(b'{"ok": true}')
+        with patch.object(registry_requests, "urlopen", return_value=response):
+            self.assertEqual({"ok": True}, registry_requests.fetch_json(url))
+        self.assertEqual([limit + 1], response.read_sizes)  # Never reads more than one byte past the limit.
+
         oversized = b"[" + b" " * limit + b"]"  # Valid JSON, one byte over the limit.
-        with patch.object(registry_requests, "urlopen", return_value=io.BytesIO(oversized)):
+        response = RecordingResponse(oversized)
+        with patch.object(registry_requests, "urlopen", return_value=response):
             with self.assertRaisesRegex(ValueError, "exceeds"):
-                registry_requests.fetch_json("https://api.github.com/repos/owner/new")
+                registry_requests.fetch_json(url)
+        self.assertEqual([limit + 1], response.read_sizes)
 
     def test_issue_is_named_after_its_request(self):
         self.seed()
