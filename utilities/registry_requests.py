@@ -141,13 +141,19 @@ def hosted_project(url):
     return parts.hostname, "/".join(segments)
 
 
+MAX_API_BYTES = 1024 * 1024  # Repository metadata responses are a few kilobytes.
+
+
 def fetch_json(url, token=None):
     request = Request(url, headers={"Accept": "application/json", "User-Agent": "holohub-registry"})
     if token:
         # An unredirected header is never forwarded if the API redirects elsewhere.
         request.add_unredirected_header("Authorization", f"Bearer {token}")
     with urlopen(request, timeout=30) as response:
-        return json.load(response)
+        content = response.read(MAX_API_BYTES + 1)
+    if len(content) > MAX_API_BYTES:
+        raise ValueError(f"API response exceeds {MAX_API_BYTES} bytes")
+    return json.loads(content)
 
 
 def issue_tracker(url):
