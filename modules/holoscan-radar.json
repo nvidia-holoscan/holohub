@@ -1,0 +1,11 @@
+{
+  "name": "holoscan-radar",
+  "kind": "module",
+  "issues_url": "https://github.com/nvidia-holoscan/holoscan-radar/issues",
+  "source": {
+    "type": "git",
+    "url": "https://github.com/nvidia-holoscan/holoscan-radar.git",
+    "ref": "1245148ef36b9aa5e5804e2a5079dac8842e4103",
+    "path": "."
+  }
+}
