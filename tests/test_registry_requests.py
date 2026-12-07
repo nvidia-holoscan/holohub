@@ -4,6 +4,7 @@
 """Registration issues change only validated records, and the form matches what the bot parses."""
 
 import copy
+import io
 import json
 import os
 from pathlib import Path
@@ -413,6 +414,15 @@ class RequestTests(unittest.TestCase):
         self.assertIsNone(registry_requests.issue_tracker("https://example.org/new.git"))
         self.assertEqual({github, gitlab, gitlab_issues}, {url for url, _ in requests})
         self.assertEqual({None}, {token for url, token in requests if url.startswith("https://gitlab.com/")})
+
+    def test_fetch_json_rejects_oversized_responses(self):
+        limit = registry_requests.MAX_API_BYTES
+        with patch.object(registry_requests, "urlopen", return_value=io.BytesIO(b'{"ok": true}')):
+            self.assertEqual({"ok": True}, registry_requests.fetch_json("https://api.github.com/repos/owner/new"))
+        oversized = b"[" + b" " * limit + b"]"  # Valid JSON, one byte over the limit.
+        with patch.object(registry_requests, "urlopen", return_value=io.BytesIO(oversized)):
+            with self.assertRaisesRegex(ValueError, "exceeds"):
+                registry_requests.fetch_json("https://api.github.com/repos/owner/new")
 
     def test_issue_is_named_after_its_request(self):
         self.seed()
