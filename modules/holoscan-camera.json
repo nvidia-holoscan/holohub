@@ -5,6 +5,6 @@
   "source": {
     "type": "git",
     "url": "https://github.com/nvidia-holoscan/holoscan-camera",
-    "ref": "5bef69af08a8df8ed7a7de9d7253801905fef9f2"
+    "ref": "54fcf55d43bb357415776e18512c8ee543886fc4"
   }
 }
