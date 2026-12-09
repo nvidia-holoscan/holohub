@@ -1,0 +1,10 @@
+{
+  "name": "holoscan-camera",
+  "kind": "module",
+  "issues_url": "https://github.com/nvidia-holoscan/holoscan-camera/issues",
+  "source": {
+    "type": "git",
+    "url": "https://github.com/nvidia-holoscan/holoscan-camera",
+    "ref": "54fcf55d43bb357415776e18512c8ee543886fc4"
+  }
+}
