@@ -1,0 +1,10 @@
+{
+  "name": "holoscan-multimedia",
+  "kind": "module",
+  "issues_url": "https://github.com/nvidia-holoscan/holoscan-multimedia/issues",
+  "source": {
+    "type": "git",
+    "url": "https://github.com/nvidia-holoscan/holoscan-multimedia",
+    "ref": "57b8c25c66a7974e6673e8ddd52bc29fdefa9874"
+  }
+}
